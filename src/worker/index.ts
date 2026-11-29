@@ -19,6 +19,10 @@ export { RoomDO };
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 /** A session -- and everything uploaded during it -- lives for one day. */
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+/** Hard software spend caps (<= $10/mo per resource across R2, D1, and DO). */
+const MAX_ACTIVE_ROOMS = 50;
+const MAX_DAILY_UPLOADS = 500;
+const MAX_ACTIVE_STORAGE_BYTES = 50 * 1024 * 1024 * 1024; // 50 GB (~$0.75/mo R2)
 
 const ALLOWED_AUDIO = new Set([
   "audio/mpeg",
@@ -193,6 +197,17 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
     );
   }
 
+  if (!existing) {
+    const activeRooms = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM sessions WHERE revoked = 0 AND expires_at > ?1",
+    )
+      .bind(now)
+      .first<{ n: number }>();
+    if ((activeRooms?.n ?? 0) >= MAX_ACTIVE_ROOMS) {
+      return json({ error: "active room capacity reached" }, 429);
+    }
+  }
+
   const expiresAt = now + SESSION_TTL_MS;
   const hostToken = await mintHostToken(code, expiresAt, env);
 
@@ -279,6 +294,18 @@ async function upload(request: Request, env: Env): Promise<Response> {
 
   const existing = await env.AUDIO.head(id);
   if (!existing) {
+    const dayStart = Date.now() - SESSION_TTL_MS;
+    const stats = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt, COALESCE(SUM(size), 0) AS total_bytes FROM uploads WHERE created_at >= ?1",
+    )
+      .bind(dayStart)
+      .first<{ cnt: number; total_bytes: number }>();
+    if ((stats?.cnt ?? 0) >= MAX_DAILY_UPLOADS) {
+      return json({ error: "daily upload cap reached" }, 429);
+    }
+    if ((stats?.total_bytes ?? 0) + bytes.byteLength > MAX_ACTIVE_STORAGE_BYTES) {
+      return json({ error: "storage cap reached" }, 429);
+    }
     await env.AUDIO.put(id, bytes, {
       httpMetadata: { contentType: type, cacheControl: "public, max-age=31536000, immutable" },
       customMetadata: { uploaded: String(Date.now()) },

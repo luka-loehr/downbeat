@@ -90,6 +90,9 @@ export class RoomDO implements DurableObject {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("expected websocket", { status: 426 });
     }
+    if (this.ctx.getWebSockets().length >= 100) {
+      return new Response("room connection limit reached", { status: 429 });
+    }
 
     const code = url.searchParams.get("code") ?? "";
     if (!this.p.code && code) {
