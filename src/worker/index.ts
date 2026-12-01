@@ -38,6 +38,39 @@ const ALLOWED_AUDIO = new Set([
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const response = await handleFetch(request, env, ctx);
+    return withSecurityHeaders(response);
+  },
+  /**
+   * Hourly sweep. Sessions and their audio are not meant to outlive the party
+   * that created them: expired rows are removed, and any R2 object no live
+   * upload row still points at goes with them. Without this the bucket only
+   * ever grows, and every abandoned session stays a valid claim on its code.
+   */
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(sweep(env));
+  },
+} satisfies ExportedHandler<Env>;
+
+function withSecurityHeaders(response: Response): Response {
+  if (response.status === 101 || (response as Response & { webSocket?: unknown }).webSocket) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  if (!headers.has("X-Content-Type-Options")) {
+    headers.set("X-Content-Type-Options", "nosniff");
+  }
+  if (!headers.has("Referrer-Policy")) {
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function handleFetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
 
@@ -110,17 +143,7 @@ export default {
       statusText: asset.statusText,
       headers,
     });
-  },
-  /**
-   * Hourly sweep. Sessions and their audio are not meant to outlive the party
-   * that created them: expired rows are removed, and any R2 object no live
-   * upload row still points at goes with them. Without this the bucket only
-   * ever grows, and every abandoned session stays a valid claim on its code.
-   */
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(sweep(env));
-  },
-} satisfies ExportedHandler<Env>;
+}
 
 async function sweep(env: Env): Promise<void> {
   const now = Date.now();
