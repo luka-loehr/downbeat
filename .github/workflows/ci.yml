@@ -3,11 +3,38 @@ name: CI
 on:
   push:
     branches: [main]
+    paths:
+      - "cli/**"
+      - ".github/workflows/ci.yml"
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      cli: ${{ steps.diff.outputs.cli }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "cli=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "${{ github.event.pull_request.base.sha }}...${{ github.sha }}" | grep -qE '^(cli/|\.github/workflows/ci\.yml$)'; then
+            echo "cli=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cli=false" >> "$GITHUB_OUTPUT"
+          fi
+
   web:
     name: Worker & web
+    # deploy.yml already runs the full Worker & web typecheck/test/build pipeline on push to main.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -29,9 +56,16 @@ jobs:
 
   cli:
     name: macOS CLI
+    needs: changes
+    if: needs.changes.outputs.cli == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: cli/.build
+          key: macos-15-swift-downbeat-${{ hashFiles('cli/Package.swift', 'cli/Package.resolved') }}
+          restore-keys: macos-15-swift-downbeat-
       - name: Build
         working-directory: cli
         run: swift build -c release
